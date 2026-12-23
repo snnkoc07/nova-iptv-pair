@@ -1,7 +1,7 @@
 <!doctype html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Vesper • TV’ye hesap ekle</title>
 <style>*{box-sizing:border-box}body{background:radial-gradient(ellipse at top left,#222354,transparent 55%),#080c16;color:#f5f8ff;font:17px system-ui;margin:auto;padding:9vh 6%;max-width:620px;min-height:100vh}strong{letter-spacing:4px;color:#78def9;font-size:15px}h1{font-size:29px;margin:26px 0 10px}p{color:#bcc9df;line-height:1.55}input,button{appearance:none;color:white;font:inherit;padding:16px;width:100%;border-radius:15px;border:1px solid #39435a;background:#171f32;margin:7px 0}button{background:#5351d9;font-weight:650}button:disabled{opacity:.55}small{color:#8facca}#msg{color:#83ebd4}</style>
 <strong>VESPER</strong><h1>TV’ye hesap ekle</h1><p>M3U bağlantısını yapıştırın veya Xtream için sunucu, kullanıcı adı ve şifreyi girin.</p>
-<form autocomplete="off"><input required placeholder="M3U bağlantısı veya sunucu" autocapitalize="none" maxlength="4096"><input placeholder="Kullanıcı adı" autocapitalize="none" maxlength="500"><input type="password" placeholder="Şifre" maxlength="500"><button disabled>TV’ye gönder</button></form><p id="msg" role="status">Bağlanıyor…</p><small>Bilgiler telefonda şifrelenir. TV ekranını açık tutun ve kodu paylaşmayın.</small>
+<form autocomplete="off"><input required placeholder="M3U bağlantısı veya sunucu" autocapitalize="none" maxlength="4096"><input placeholder="Kullanıcı adı" autocapitalize="none" maxlength="500"><input type="password" placeholder="Şifre" maxlength="500"><div style="margin:16px 0;padding:14px;border:1px solid #405175;border-radius:16px"><label for="file">Dosyadan gönder</label><input id="file" type="file" accept=".m3u,.m3u8,.json"><small>M3U / M3U8 listesi veya Vesper JSON yedeği</small><select hidden id="accounts" style="width:100%;font-size:16px;padding:12px"></select><button type="button" id="clear" hidden>Dosyayı kaldır</button></div><button type="submit" disabled>TV’ye gönder</button></form><p id="msg" role="status">Bağlanıyor…</p><small>Bilgiler telefonda şifrelenir. TV ekranını açık tutun ve kodu paylaşmayın.</small>
 <script>/*******************************************************************************
  * Copyright (c) 2013, 2016 IBM Corp.
  *
@@ -115,13 +115,61 @@ window.vesperLink=function(secret,phone,status,ondata){
  }}
 };
 const secret=location.hash.slice(1);history.replaceState(null,'',location.pathname);
-const f=document.querySelector('form'),b=f.querySelector('button'),m=document.querySelector('#msg');
-let pending,link,timer;
+const f=document.querySelector('form'),b=f.querySelector('button[type=submit]'),m=document.querySelector('#msg');
+
+let pending,link,timer,chunks=[],part=0,accounts=[],validFile=false,revision=0;
+const file=document.querySelector('#file'),choose=document.querySelector('#accounts'),clearFile=document.querySelector('#clear');
+function selectFile(active){
+ f.querySelectorAll('input:not([type=file])').forEach(i=>i.disabled=active);
+ clearFile.hidden=!active;choose.hidden=true;choose.replaceChildren();validFile=false;chunks=[];accounts=[];
+}
+clearFile.onclick=()=>{revision++;file.value='';selectFile(false);m.textContent='Bağlantı veya hesap girin.'};
+file.onchange=async()=>{
+ const a=file.files[0],id=++revision;selectFile(!!a);if(!a)return;
+ try{
+  if(a.size>12*1024*1024)throw Error('Dosya 12 MB sınırını aşıyor.');
+  const text=(await a.text()).trim();if(id!==revision)return;
+  if(/\.json$/i.test(a.name)){
+   const data=JSON.parse(text);let rows=data.sources||data.data?.nova_iptv_sources||data.nova_iptv_sources;
+   if(typeof rows==='string')rows=JSON.parse(rows);
+   if(!Array.isArray(rows))throw Error('Vesper hesap yedeği bulunamadı.');
+   for(const r of rows){
+    if(!r||r.isDemo)continue;
+    const name=String(r.name||'Hesap').slice(0,120);
+    if(r.type==='xtream'&&r.server&&r.username&&r.password)accounts.push({type:'xtream',name,server:String(r.server),username:String(r.username),password:String(r.password)});
+    else if(r.type==='m3u'&&/^https?:\/\//i.test(r.url))accounts.push({type:'m3u',name,url:String(r.url)});
+    else if(r.type==='mac'&&r.mac&&(r.portal||r.server||r.url))accounts.push({type:'mac',name,portal:String(r.portal||r.server||r.url),mac:String(r.mac)})
+   }
+   if(!accounts.length)throw Error('Desteklenen kayıt yok.');
+   accounts.forEach((a,i)=>choose.add(new Option((i+1)+' · '+a.name+' ('+a.type+')',String(i))));
+   choose.hidden=false;m.textContent='Yalnızca seçtiğiniz hesap gönderilecek.';
+  }else{
+   if(!/\.m3u8?$/i.test(a.name)||!text.startsWith('#EXTM3U')||!text.includes('#EXTINF:')||text.includes('#EXT-X-TARGETDURATION'))throw Error('Kanal listesi içeren bir M3U veya M3U8 seçin.');
+   const bytes=new TextEncoder().encode(text);
+   if(bytes.length>2097152)throw Error('Kanal listesi 2 MB sınırını aşıyor.');
+   for(let i=0;i<bytes.length;i+=10800)chunks.push(btoa(String.fromCharCode(...bytes.slice(i,i+10800))));
+   m.textContent='Liste hazır. TV’de eklemeyi onaylayın.'
+  }
+  validFile=true
+ }catch(e){if(id===revision)m.textContent=e instanceof SyntaxError?'JSON okunamadı.':e.message}
+};
+function lock(v){b.disabled=v;file.disabled=v;choose.disabled=v;clearFile.disabled=v}
+function fail(){clearTimeout(timer);pending=null;lock(false);m.textContent='TV yanıt vermedi. Kodu yenileyin.'}
+async function sendPart(item){
+ clearTimeout(timer);timer=setTimeout(fail,15000);
+ if(chunks.length){
+  item={type:'part',index:part,total:chunks.length,data:chunks[part]};
+  m.textContent='Liste gönderiliyor · '+(part+1)+' / '+chunks.length
+ }
+ try{await link.send({id:pending,item})}catch(_){fail()}
+}
+
 if(!/^[a-f0-9]{96}$/.test(secret))m.textContent='TV’den yeni bir QR kodu okutun.';
 else{
  link=vesperLink(secret,true,(s,r)=>{if(!pending){m.textContent=s;b.disabled=!r}},d=>{
  if(!pending||d.id!==pending)return;
- clearTimeout(timer);pending=null;
+ if(d.ok&&chunks.length){if(d.index!==part)return;if(++part<chunks.length){sendPart();return}}
+ clearTimeout(timer);pending=null;lock(false);
  if(!d.ok){m.textContent='Bilgileri kontrol edip yeniden gönderin.';b.disabled=false;return}
  f.reset();f.hidden=true;m.textContent='TV aldı. TV’de bilgileri kontrol edip kaydedin.';link.close()
  });
@@ -130,10 +178,9 @@ else{
 f.onsubmit=async e=>{
  e.preventDefault();if(pending||b.disabled)return;
  const [server,username,password]=Array.from(f.querySelectorAll('input'),i=>i.value.trim());
- if(!server||!!username!==!!password){m.textContent='Eksik bilgileri kontrol edin.';return}
- b.disabled=true;m.textContent='TV yanıtı bekleniyor…';pending=crypto.randomUUID();
- function fail(){pending=null;b.disabled=false;m.textContent='TV yanıt vermedi. TV’deki kodu kontrol edin.'}
- timer=setTimeout(fail,11000);
- try{await link.send({id:pending,item:username?{type:'xtream',server,username,password}:{type:'raw',text:server}})}catch(_){clearTimeout(timer);fail()}
+ if(file.files.length&&!validFile){m.textContent='Geçerli bir dosya seçin.';return}
+ if(!validFile&&(!server||!!username!==!!password)){m.textContent='Eksik bilgileri kontrol edin.';return}
+ lock(true);m.textContent='TV yanıtı bekleniyor…';pending=crypto.randomUUID();part=0;
+ await sendPart(validFile?accounts[choose.selectedIndex]:username?{type:'xtream',server,username,password}:{type:'raw',text:server})
 };
 </script></html>
