@@ -3,8 +3,8 @@
 *{box-sizing:border-box}body{background:radial-gradient(ellipse at top,#222957,#080b15 60%);color:#f5f7ff;font:16px/1.55 system-ui;margin:0;min-height:100vh}main{width:min(94%,510px);margin:auto;padding:42px 14px}b{color:#77e7d8;letter-spacing:.2em}section{border:1px solid #343c5b;border-radius:24px;background:#101626;padding:20px}h1{letter-spacing:-1px;font-size:29px;margin:12px 0}p,small{color:#c4cbe2}label,button{display:block;width:100%;text-align:center;border:1px solid #566287;background:#252e4a;color:white;padding:15px;border-radius:15px;font:600 17px system-ui}button{background:#6456ed;border:0;margin:16px 0}button:disabled{opacity:.48}input{position:absolute;width:1px;opacity:0}input:focus+label{outline:2px solid white}progress{accent-color:#74e3cc;width:100%}#state{color:#79e6d4}small{display:block;margin-top:18px}</style>
 <main><b>VESPER</b><h1>TV’ye yedek aktar</h1><p>Vesper’de Ayarlar → Sistem bölümünden tam yedeğinizi Dosyalar’a kaydedin. Bu sayfada JSON dosyasını seçin.</p>
 <section><input id="file" type="file" accept=".json,application/json"><label for="file">Yedek dosyası seç</label>
-<p id="summary">Hesaplar, izleme geçmişi, favoriler ve uyumlu ayarlar aktarılır.</p><button disabled id="send">TV’ye gönder</button><progress hidden id="progress"></progress><div id="state" role="status">TV’deki QR kodunu okutun.</div></section>
-<small>Yalnızca kendi TV’nize gönderin. Hesap parolaları ve yayın adresleri dahil veriler şifrelenerek HiveMQ üzerinden iletilir. Yedek GitHub’a yüklenmez. API anahtarları ve güvenlik ayarları aktarılmaz. TV’de onay verene kadar hiçbir değişiklik yapılmaz.</small></main>
+<p id="summary">Hesaplar, izleme geçmişi, favoriler ve uyumlu ayarlar aktarılır.</p><label id="opt" style="display:none"><input type="checkbox" style="position:static;width:20px;height:20px;opacity:1" id="ai"> Etkin yapay zekâ anahtarını da aktar</label><button disabled id="send">TV’ye gönder</button><progress hidden id="progress"></progress><div id="state" role="status">TV’deki QR kodunu okutun.</div></section>
+<small>Yalnızca kendi TV’nize gönderin. Hesap parolaları ve yayın adresleri dahil veriler şifrelenerek HiveMQ üzerinden iletilir. Yedek GitHub’a yüklenmez. Yalnızca işaretlerseniz etkin yapay zekâ anahtarı, sağlayıcı ve model de gönderilir. PIN aktarılmaz. TV’de onay verene kadar hiçbir değişiklik yapılmaz.</small></main>
 <script>
 /*******************************************************************************
  * Copyright (c) 2013, 2016 IBM Corp.
@@ -135,7 +135,10 @@ link=vesperLink(secret,true,(msg,r)=>{ready=r;if(!request&&!done)state.textConte
  if(request.index===request.total){finish('TV aldı. Kumandayla aktarımı onaylayın.');return}
  request.attempt=0;next()
 });
-file.onchange=async()=>{
+const ai=$('ai'),opt=$('opt');
+file.onchange=()=>{ai.checked=false;opt.style.display='none';prepareFile()};
+ai.onchange=prepareFile;
+async function prepareFile(){
  if(request||done)return;
  const f=file.files[0],rev=++serial;bytes=null;update();
  const out=$('summary');
@@ -145,18 +148,22 @@ file.onchange=async()=>{
   if(data?.type!=='nova_full_backup'||data.version!==2||!data.settings||Array.isArray(data.settings))throw Error('Vesper tam yedeği seçin.');
   const settings={};
   for(const [key,value] of Object.entries(data.settings))if(usable(key)&&typeof value==='string')settings[key]=value;
+  const {nova_ai_provider:p,nova_ai_model:m,nova_ai_api_key:k}=data.settings;
+  const valid=['groq','gemini','openrouter','mistral','openai'].includes(p)&&typeof k==='string'&&/^[!-~]{1,2048}$/.test(k.trim())&&typeof m==='string'&&/^[a-z0-9_./:+-]{1,200}$/i.test(m);
+  opt.style.display=valid?'block':'none';
+  if(valid&&ai.checked)Object.assign(settings,{nova_ai_provider:p,nova_ai_model:m,nova_ai_api_key:k.trim()});
   const sources=JSON.parse(settings.nova_iptv_sources||'[]');
   if(!Array.isArray(sources)||!Object.keys(settings).length)throw Error('Uyumlu veri yok.');
   const raw=new TextEncoder().encode(JSON.stringify({type:data.type,version:data.version,settings}));
   if(raw.length>6291456)throw Error('Aktarılacak veriler 6 MB sınırını aşıyor.');
-  bytes=raw;out.textContent=sources.filter(s=>!s.isDemo&&s.type!=='demo').length+' hesap · '+Math.ceil(raw.length/1024)+' KB · Parolalar dahil';
+  bytes=raw;out.textContent=sources.filter(s=>!s.isDemo&&s.type!=='demo').length+' hesap · '+Math.ceil(raw.length/1024)+' KB · Parolalar dahil'+(valid&&ai.checked?' · Yapay zekâ anahtarı dahil':'');
  }catch(e){if(rev===serial)out.textContent=e instanceof SyntaxError?'Geçersiz JSON dosyası.':e.message}
  update()
 };
 function next(){
  const x=request;if(!x||done)return;
  if(++x.attempt>4){finish('TV yanıt vermedi. Yeni QR koduyla tekrar deneyin.');return}
- const {id,index,total}=x;
+ ai.disabled=true;const {id,index,total}=x;
  state.textContent='Gönderiliyor · '+(index+1)+' / '+total;
  waiting=setTimeout(next,5000);
  link.send({id,index,total,part:btoa(String.fromCharCode(...bytes.slice(index*10800,(index+1)*10800)))}).catch(()=>{})
